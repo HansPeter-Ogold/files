@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<meta name="color-scheme" content="dark"/>
+<title>Publisher – Dateien öffentlich machen</title>
+
+<style>
+:root{
+  --bg:#070816;--card:rgba(255,255,255,.07);--stroke:rgba(255,255,255,.14);
+  --text:#eef2ff;--muted:#b6c1ff;--good:#22c55e;--bad:#ef4444;
+  --shadow:0 18px 70px rgba(0,0,0,.55);--r:22px;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+*{box-sizing:border-box}
+body{
+  margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;color:var(--text);
+  background:
+    radial-gradient(1200px 800px at 18% 12%, rgba(124,58,237,.25) 0%, transparent 60%),
+    linear-gradient(180deg,#050714,var(--bg));
+  min-height:100vh;
+}
+.wrap{max-width:1000px;margin:0 auto;padding:20px}
+h1{margin:0 0 6px 0;font-size:22px}
+p{margin:0 0 14px 0;color:var(--muted);font-size:13px}
+
+.card{
+  background:linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,.05));
+  border:1px solid var(--stroke);
+  border-radius:var(--r);
+  box-shadow:var(--shadow);
+  padding:16px;
+}
+label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+input,textarea{
+  width:100%;background:rgba(255,255,255,.06);
+  border:1px solid rgba(255,255,255,.12);
+  color:var(--text);border-radius:14px;
+  padding:10px 12px;outline:none;
+}
+textarea{min-height:220px;white-space:pre-wrap}
+.row{display:flex;gap:12px;flex-wrap:wrap}
+.row>*{flex:1 1 240px}
+
+.btn{
+  appearance:none;border:none;cursor:pointer;
+  padding:12px;border-radius:14px;
+  background:rgba(255,255,255,.08);
+  border:1px solid rgba(255,255,255,.15);
+  color:var(--text);font-weight:900;
+}
+.btn.good{background:linear-gradient(90deg, rgba(34,197,94,.95), rgba(56,189,248,.85))}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.hint{font-size:12px;color:var(--muted);margin-top:6px}
+</style>
+</head>
+
+<body>
+<div class="wrap">
+  <h1>📤 Publisher</h1>
+  <p>
+    Ordner/Dateien auswählen → <b>Publik machen</b> → Links kommen unten.
+    (Diese Version ist extra tolerant, egal wie dein Server antwortet.)
+  </p>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <label>Upload-Passwort</label>
+        <input id="pw" type="password" placeholder="Passwort"/>
+      </div>
+      <div>
+        <label>Projekt-Name (Ordnername online)</label>
+        <input id="project" placeholder="z. B. klasse7-story-juni"/>
+        <div class="hint">Du musst nur den Namen festlegen – sonst nichts.</div>
+      </div>
+    </div>
+
+    <div style="height:12px"></div>
+
+    <div class="row">
+      <div>
+        <label>📁 Ganzen Ordner auswählen (empfohlen)</label>
+        <input id="folder" type="file" webkitdirectory directory multiple/>
+      </div>
+      <div>
+        <label>📄 Oder einzelne Dateien</label>
+        <input id="files" type="file" multiple/>
+      </div>
+    </div>
+
+    <div style="height:14px"></div>
+
+    <button class="btn good" id="go">🚀 Publik machen</button>
+
+    <div style="height:14px"></div>
+
+    <label>Ergebnis (öffentliche Links)</label>
+    <textarea id="out" readonly placeholder="Hier erscheinen gleich die Links…"></textarea>
+
+    <div class="row" style="margin-top:10px">
+      <button class="btn" id="copy" disabled>📋 Alles kopieren</button>
+      <a class="btn" id="open" target="_blank" style="text-align:center;pointer-events:none;opacity:.5;text-decoration:none">
+        🌍 Index öffnen
+      </a>
+    </div>
+
+    <div class="hint" id="hint"></div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const qs = id => document.getElementById(id);
+  let chosen = [];
+
+  function setFiles(list){ chosen = Array.from(list || []); }
+
+  qs("folder").addEventListener("change", e => setFiles(e.target.files));
+  qs("files").addEventListener("change", e => setFiles(e.target.files));
+
+  function buildServerFileLinkFromKey(key){
+    // Works with our /files/* redirect route
+    return location.origin + "/files/" + encodeURI(key);
+  }
+
+  qs("go").onclick = async () => {
+    const pw = qs("pw").value;
+    const project = (qs("project").value || "").trim();
+
+    if(!pw) return alert("Passwort fehlt.");
+    if(!project) return alert("Projektname fehlt.");
+    if(!chosen.length) return alert("Keine Dateien ausgewählt.");
+
+    const fd = new FormData();
+    fd.append("password", pw);
+    fd.append("project", project);
+
+    for(const f of chosen){
+      const rel = (f.webkitRelativePath && f.webkitRelativePath.length) ? f.webkitRelativePath : f.name;
+      fd.append("files", f, rel);
+    }
+
+    qs("go").disabled = true;
+    qs("out").value = "⏳ lade hoch …";
+    qs("hint").textContent = "";
+
+    // endpoint name may vary: try publish-site first, else fallback to upload
+    const endpoints = ["/api/publish-site", "/api/publish-folder", "/api/upload"];
+    let lastErr = null;
+    let j = null;
+    let usedEndpoint = null;
+
+    for (const ep of endpoints) {
+      try {
+        const r = await fetch(ep, { method:"POST", body: fd });
+        j = await r.json().catch(()=>null);
+        if (r.ok && j && (j.ok === true || typeof j === "object")) {
+          usedEndpoint = ep;
+          break;
+        } else {
+          lastErr = (j && j.error) ? j.error : ("HTTP " + r.status);
+        }
+      } catch (e) {
+        lastErr = String(e);
+      }
+    }
+
+    qs("go").disabled = false;
+
+    if(!j || (j.ok === false)) {
+      qs("out").value = "❌ Upload ok, aber Antwort unklar.\nFehler: " + (j?.error || lastErr || "unbekannt");
+      return;
+    }
+
+    // ---- Make links robustly from any response shape ----
+    // Index can be: j.index, j.indexUrl, j.siteRoot, etc.
+    const index =
+      j.index ||
+      j.indexUrl ||
+      j.siteRoot ||
+      j.siteURL ||
+      "";
+
+    const filesArr =
+      (Array.isArray(j.files) && j.files) ||
+      (Array.isArray(j.uploadedFiles) && j.uploadedFiles) ||
+      [];
+
+    const lines = [];
+
+    if (index) {
+      lines.push("🌍 INDEX / START:");
+      lines.push(index);
+      lines.push("");
+      qs("open").href = index;
+      qs("open").style.pointerEvents = "auto";
+      qs("open").style.opacity = "1";
+    } else {
+      qs("open").href = "#";
+      qs("open").style.pointerEvents = "none";
+      qs("open").style.opacity = ".5";
+    }
+
+    lines.push("📄 DATEIEN:");
+
+    if (!filesArr.length) {
+      lines.push("(Keine Dateiliste geliefert – ich baue Links, wenn key vorhanden ist.)");
+    }
+
+    // Each file may have: link / appLink / url / key / relPath/name
+    for (const f of filesArr) {
+      const rel = f.relPath || f.name || f.original || "";
+      const link =
+        f.link ||
+        f.appLink ||
+        f.url ||
+        (f.key ? buildServerFileLinkFromKey(f.key) : "");
+
+      if (link) {
+        lines.push(link + (rel ? "   # " + rel : ""));
+      }
+    }
+
+    // If still no links but server returned keys somewhere:
+    if (lines.filter(l => l.startsWith("http")).length === 0) {
+      // Try: j.items (list format) or j.files with key only
+      if (Array.isArray(j.items)) {
+        for (const it of j.items) {
+          if (it.key) lines.push(buildServerFileLinkFromKey(it.key));
+        }
+      }
+    }
+
+    qs("out").value = lines.join("\n");
+    qs("copy").disabled = false;
+    qs("hint").textContent = "✅ Antwort von: " + (usedEndpoint || "(unbekannt)");
+  };
+
+  qs("copy").onclick = async () => {
+    await navigator.clipboard.writeText(qs("out").value || "");
+    alert("Kopiert ✅");
+  };
+})();
+</script>
+</body>
+</html>
